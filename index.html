@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Mansion Villa </title>
+  <script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
+
+  <script>
+    AFRAME.registerShader('skyGradient', {
+      schema: {
+        topColor: {type: 'color', is: 'uniform', default: '#87CEEB'},
+        bottomColor: {type: 'color', is: 'uniform', default: '#FFDAB9'}
+      },
+      vertexShader: `
+        varying vec3 vWorldPosition;
+        void main() {
+          vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+          vWorldPosition = worldPosition.xyz;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 bottomColor;
+        varying vec3 vWorldPosition;
+        void main() {
+          float h = normalize(vWorldPosition).y;
+          float t = max(0.0, h);
+          gl_FragColor = vec4(mix(bottomColor, topColor, t), 1.0);
+        }
+      `
+    });
+
+    AFRAME.registerComponent('night-glow-model', {
+      schema: {
+        active: {type: 'boolean', default: false},
+        dayColor: {type: 'color', default: '#221100'},
+        nightColor: {type: 'color', default: '#ffcf70'},
+        dayIntensity: {type: 'number', default: 0.02},
+        nightIntensity: {type: 'number', default: 1.9}
+      },
+      init: function () {
+        this.applyGlow = this.applyGlow.bind(this);
+        this.el.addEventListener('model-loaded', this.applyGlow);
+      },
+      update: function () {
+        this.applyGlow();
+      },
+      applyGlow: function () {
+        const mesh = this.el.getObject3D('mesh');
+        if (!mesh) return;
+        const emissiveColor = new THREE.Color(this.data.active ? this.data.nightColor : this.data.dayColor);
+        const emissiveIntensity = this.data.active ? this.data.nightIntensity : this.data.dayIntensity;
+
+        mesh.traverse((node) => {
+          if (!node.isMesh || !node.material) return;
+          const materials = Array.isArray(node.material) ? node.material : [node.material];
+          materials.forEach((material) => {
+            if (!('emissive' in material)) return;
+            material.emissive.copy(emissiveColor);
+            material.emissiveIntensity = emissiveIntensity;
+            material.needsUpdate = true;
+          });
+        });
+      }
+    });
+
+   AFRAME.registerComponent('day-night-toggle', {
+      init: function () {
+        let isDay = true;
+        window.addEventListener('keydown', (e) => {
+          if(e.key === 't' || e.key === 'T') {
+            isDay = !isDay;
+            const sunLight = document.querySelector('#sunLight');
+            const ambLight = document.querySelector('#ambLight');
+            const houseGlows = document.querySelectorAll('.house-glow');
+            const lampLights = document.querySelectorAll('.lamp-light');
+            const lampBulbs = document.querySelectorAll('.lamp-bulb');
+            const fenceLights = document.querySelectorAll('.fence-light');
+            const fenceBulbs = document.querySelectorAll('.fence-bulb');
+            const sky = document.querySelector('#sky');
+            
+            if(isDay){
+              sunLight.setAttribute('light',{ intensity: 1.2, color: '#ffffff' });
+              ambLight.setAttribute('light','intensity: 0.6');
+              sky.removeAttribute('src');
+              sky.setAttribute('material', 'shader: skyGradient; topColor: #87CEEB; bottomColor: #FFDAB9');
+              houseGlows.forEach(l => l.setAttribute('light', 'intensity: 0.0'));
+              lampLights.forEach(l => l.setAttribute('light', 'intensity: 0'));
+              lampBulbs.forEach(b => {
+                b.setAttribute('material', 'emissive: #221100; emissiveIntensity: 0.05; color: #fff1bf');
+                b.removeAttribute('animation__pulse');
+              });
+              fenceLights.forEach(l => l.setAttribute('light', 'intensity: 0'));
+              fenceBulbs.forEach(b => {
+                b.setAttribute('material', 'emissive: #221100; emissiveIntensity: 0.03; color: #ffeeb8');
+                b.removeAttribute('animation__pulse');
+              });
+            } else {
+              sunLight.setAttribute('light', { intensity: 0.15, color: '#b9c5ff' });
+              ambLight.setAttribute('light', 'intensity: 0.08'); 
+              sky.setAttribute('material', 'shader: flat');
+              sky.setAttribute('src', '#starsTex');
+              houseGlows.forEach(l => {
+                l.setAttribute('light', 'intensity: 18.0');
+                l.setAttribute('light', 'distance: 65');
+              });
+              lampLights.forEach(l => {
+                l.setAttribute('light', 'intensity: 6');
+                l.setAttribute('light', 'distance: 40');
+              });
+              lampBulbs.forEach(b => {
+                b.setAttribute('material', 'emissive: #ffd76a; emissiveIntensity: 3.2; color: #fff6cf');
+                b.setAttribute('animation__pulse', 'property: material.emissiveIntensity; dir: alternate; dur: 1400; easing: easeInOutSine; loop: true; to: 4.5');
+              });
+              fenceLights.forEach(l => {
+                l.setAttribute('light', 'intensity: 4.2');
+                l.setAttribute('light', 'distance: 28');
+              });
+              fenceBulbs.forEach(b => {
+                b.setAttribute('material', 'emissive: #ffd76a; emissiveIntensity: 3; color: #fff8d8');
+                b.setAttribute('animation__pulse', 'property: material.emissiveIntensity; dir: alternate; dur: 1600; easing: easeInOutSine; loop: true; to: 4.2');
+              });
+            }
+          }
+        });
+      }
+    }); 
+
+    // Animated pool surface with moving ripples and soft wave displacement.
+    AFRAME.registerComponent('pool-water', {
+      schema: {
+        speed: {type: 'number', default: 0.12},
+        waveHeight: {type: 'number', default: 0.38},
+        waveScale: {type: 'number', default: 0.085}
+      },
+      init: function () {
+        this.basePositions = null;
+        this.positionAttr = null;
+        this.setupWater = this.setupWater.bind(this);
+        this.el.addEventListener('loaded', this.setupWater);
+        this.setupWater();
+      },
+      setupWater: function () {
+        const mesh = this.el.getObject3D('mesh');
+        if (!mesh || !mesh.geometry) return;
+
+        mesh.geometry = mesh.geometry.toNonIndexed();
+        this.positionAttr = mesh.geometry.attributes.position;
+        this.basePositions = this.positionAttr.array.slice();
+
+        let texture = null;
+        const textureImage = document.querySelector('#waterTexture');
+        if (textureImage && textureImage.complete) {
+          texture = new THREE.Texture(textureImage);
+          texture.needsUpdate = true;
+          texture.wrapS = THREE.RepeatWrapping;
+          texture.wrapT = THREE.RepeatWrapping;
+          texture.repeat.set(7, 4);
+        }
+
+        mesh.material = new THREE.MeshStandardMaterial({
+          map: texture,
+          color: new THREE.Color('#4db7d9'),
+          transparent: true,
+          opacity: 0.82,
+          roughness: 0.18,
+          metalness: 0.08,
+          emissive: new THREE.Color('#125f78'),
+          emissiveIntensity: 0.22
+        });
+      },
+      tick: function (time, timeDelta) {
+        const mesh = this.el.getObject3D('mesh');
+        if (!mesh || !this.positionAttr || !this.basePositions) return;
+
+        const seconds = time / 1000;
+        const positions = this.positionAttr.array;
+        const base = this.basePositions;
+
+        for (let i = 0; i < positions.length; i += 3) {
+          const x = base[i];
+          const y = base[i + 1];
+          const waveA = Math.sin((x * this.data.waveScale) + seconds * 1.8);
+          const waveB = Math.cos((y * this.data.waveScale * 1.4) + seconds * 1.2);
+          positions[i + 2] = base[i + 2] + (waveA + waveB) * this.data.waveHeight;
+        }
+
+        this.positionAttr.needsUpdate = true;
+        mesh.geometry.computeVertexNormals();
+
+        if (mesh.material && mesh.material.map) {
+          const drift = this.data.speed * (timeDelta / 1000);
+          mesh.material.map.offset.x = (mesh.material.map.offset.x + drift) % 1;
+          mesh.material.map.offset.y = (mesh.material.map.offset.y + drift * 0.35) % 1;
+        }
+      }
+    });
+
+  </script>
+</head>
+
+<body>
+<a-scene day-night-toggle renderer="antialias: true; colorManagement: true; exposure: 1.5;">
+
+  <a-assets timeout="10000">
+    <a-asset-item id="modelHouse" src="assets/model/modern_house/scene.gltf"></a-asset-item>
+   
+    <a-asset-item id="palmTree" src="assets/model/palm_tree_pack_lowpoly/scene.gltf"></a-asset-item>
+   
+    <img id="waterTexture" src="https://raw.githubusercontent.com/aframevr/sample-assets/master/assets/images/water.jpg">
+    <img id="bricks" src="Bricks065_1K-JPG_Color.jpg">
+    <img id="starsTex" src="2k_stars.jpg">
+    <img id="grassImg" src="Grass004_1K-JPG_Color.jpg">
+     
+      
+      <a-asset-item id="car" src="assets/model/low_poly_car/scene.gltf"></a-asset-item>
+     
+  </a-assets>
+
+  <a-plane id="pool" 
+           rotation="-90 0 0" 
+          position="-80 3.9 -166"
+           width="120" 
+           height="68" 
+           segments-width="60"
+           segments-height="36"
+           material="color: #4db7d9; transparent: true; opacity: 0.82; roughness: 0.18; metalness: 0.08"
+           pool-water="speed: 0.09; waveHeight: 0.34; waveScale: 0.09">
+  </a-plane>
+  <a-sky id="sky" position="0 80 0" radius="6500" material="shader: skyGradient; side: back"></a-sky>
+
+  <a-plane src="#grassImg" rotation="-90 0 0" width="3200" height="2600" repeat="220 220" position="0 0 0"></a-plane>
+
+<a-entity gltf-model="#modelHouse" position="0 1.9 0" scale="18.5 18.5 18.5" rotation="0 270 0">
+  <a-entity class="house-glow" position="0 0.2 1.5" rotation="-60 0 0" light="type: spot; intensity: 0; angle: 75; penumbra: 0.5; color: #fff"></a-entity>
+  <a-entity class="house-glow" position="1.5 0.2 0" rotation="-60 90 0" light="type: spot; intensity: 0; angle: 75; penumbra: 0.5; color: #fff"></a-entity>
+  <a-entity class="house-glow" position="-1.5 0.2 0" rotation="-60 -90 0" light="type: spot; intensity: 0; angle: 75; penumbra: 0.5; color: #fff"></a-entity>
+  <a-entity class="house-glow" position="0 0.2 -2.5" rotation="-60 180 0" light="type: spot; intensity: 0; angle: 75; penumbra: 0.5; color: #fff"></a-entity>
+</a-entity>
+
+
+
+<a-sphere position="100 9 320" radius="5.5" color="#efefef"></a-sphere>
+
+<a-plane src="#bricks" rotation="-90 0 0" position="36 1.4 300" width="620" height="62" repeat="24 7"></a-plane>
+
+<a-plane src="#bricks" rotation="-90 0 0" position="0.5 1.5 330" width="95" height="390" repeat="22 7"></a-plane>
+
+<a-plane color="#d8ccb3" rotation="-90 0 0" position="0 1.42 190" width="34" height="210"></a-plane>
+<a-circle color="#e6dcc7" rotation="-90 0 0" position="0 1.43 102" radius="30"></a-circle>
+<a-ring color="#cdbb97" rotation="-90 0 0" position="0 1.44 102" radius-inner="22" radius-outer="30"></a-ring>
+
+<a-entity position="-52 1.45 135">
+  <a-cylinder color="#8c6a43" radius="20" height="0.9"></a-cylinder>
+  <a-cylinder color="#6e8f3d" radius="17" height="1.3" position="0 0.2 0"></a-cylinder>
+  <a-sphere color="#c94f6d" radius="2.6" position="-8 2.2 5"></a-sphere>
+  <a-sphere color="#f0c94a" radius="2.2" position="7 2.1 -6"></a-sphere>
+  <a-sphere color="#ffffff" radius="1.9" position="2 2.4 8"></a-sphere>
+</a-entity>
+
+<a-entity position="52 1.45 135">
+  <a-cylinder color="#8c6a43" radius="20" height="0.9"></a-cylinder>
+  <a-cylinder color="#6e8f3d" radius="17" height="1.3" position="0 0.2 0"></a-cylinder>
+  <a-sphere color="#c94f6d" radius="2.6" position="8 2.2 5"></a-sphere>
+  <a-sphere color="#f0c94a" radius="2.2" position="-7 2.1 -6"></a-sphere>
+  <a-sphere color="#ffffff" radius="1.9" position="-2 2.4 8"></a-sphere>
+</a-entity>
+
+<a-entity id="light-fence" position="0 0 130" scale="1.18 1.16 1.16">
+  <a-box color="#d9d1c5" width="600" height="1.8" depth="1.8" position="0 6 -332.5"></a-box>
+  <a-box color="#d9d1c5" width="600" height="1.8" depth="1.8" position="0 16 -332.5"></a-box>
+  <a-box color="#d9d1c5" width="245" height="1.8" depth="1.8" position="-177.5 6 332.5"></a-box>
+  <a-box color="#d9d1c5" width="245" height="1.8" depth="1.8" position="177.5 6 332.5"></a-box>
+  <a-box color="#d9d1c5" width="245" height="1.8" depth="1.8" position="-177.5 16 332.5"></a-box>
+  <a-box color="#d9d1c5" width="245" height="1.8" depth="1.8" position="177.5 16 332.5"></a-box>
+  <a-box color="#d9d1c5" width="1.8" height="1.8" depth="665" position="-300 6 0"></a-box>
+  <a-box color="#d9d1c5" width="1.8" height="1.8" depth="665" position="-300 16 0"></a-box>
+  <a-box color="#d9d1c5" width="1.8" height="1.8" depth="665" position="300 6 0"></a-box>
+  <a-box color="#d9d1c5" width="1.8" height="1.8" depth="665" position="300 16 0"></a-box>
+
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="-300 12 -332.5"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="0 12 -332.5"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="300 12 -332.5"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="-300 12 0"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="300 12 0"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="-300 12 332.5"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="-55 12 332.5"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="0 12 332.5"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="55 12 332.5"></a-box>
+  <a-box color="#c7b79b" width="4.5" height="24" depth="4.5" position="300 12 332.5"></a-box>
+
+  <a-sphere class="fence-bulb" radius="2.1" position="-300 25 -332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="-300 24.5 -332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="0 25 -332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="0 24.5 -332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="300 25 -332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="300 24.5 -332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="-300 25 0" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="-300 24.5 0" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="300 25 0" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="300 24.5 0" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="-300 25 332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="-300 24.5 332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="-55 25 332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="-55 24.5 332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="0 25 332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="0 24.5 332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="55 25 332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="55 24.5 332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+  <a-sphere class="fence-bulb" radius="2.1" position="300 25 332.5" color="#ffeeb8" material="emissive: #221100; emissiveIntensity: 0.03"></a-sphere>
+  <a-entity class="fence-light" position="300 24.5 332.5" light="type: point; intensity: 0; distance: 18; decay: 1.8; color: #ffd56a"></a-entity>
+
+  <a-entity id="gate-left" position="-27.5 10 332.5"
+            animation="property: position; dir: alternate; dur: 5200; easing: easeInOutSine; from: -27.5 10 332.5; to: -82 10 332.5; loop: true; delay: 1200">
+    <a-box color="#cfc6b8" width="55" height="12" depth="1.6" position="0 0 0"></a-box>
+    <a-box color="#b9aa8d" width="55" height="1.1" depth="1.8" position="0 4 0"></a-box>
+    <a-box color="#b9aa8d" width="55" height="1.1" depth="1.8" position="0 -4 0"></a-box>
+  </a-entity>
+
+  <a-entity id="gate-right" position="27.5 10 332.5"
+            animation="property: position; dir: alternate; dur: 5200; easing: easeInOutSine; from: 27.5 10 332.5; to: 82 10 332.5; loop: true; delay: 1200">
+    <a-box color="#cfc6b8" width="55" height="12" depth="1.6" position="0 0 0"></a-box>
+    <a-box color="#b9aa8d" width="55" height="1.1" depth="1.8" position="0 4 0"></a-box>
+    <a-box color="#b9aa8d" width="55" height="1.1" depth="1.8" position="0 -4 0"></a-box>
+  </a-entity>
+</a-entity>
+
+<a-entity position="118 8 332" scale="1.15 1.15 1.15">
+  <a-cylinder color="#1d1d1d" radius="0.8" height="18" position="0 9 0"></a-cylinder>
+  <a-box color="#242424" depth="3" height="1.2" width="3" position="0 17.4 0"></a-box>
+  <a-sphere class="lamp-bulb" radius="1.7" position="0 15.9 0" color="#fff6cf" material="emissive: #221100; emissiveIntensity: 0.05"></a-sphere>
+  <a-entity class="lamp-light" position="0 15.4 0" light="type: point; intensity: 0; distance: 40; decay: 1.6; color: #ffd56a"></a-entity>
+</a-entity>
+
+<a-entity position="68 1.5 136" scale="1.15 1.15 1.15">
+  <a-cylinder color="#1d1d1d" radius="0.8" height="18" position="0 9 0"></a-cylinder>
+  <a-box color="#242424" depth="3" height="1.2" width="3" position="0 17.4 0"></a-box>
+  <a-sphere class="lamp-bulb" radius="1.7" position="0 15.9 0" color="#fff6cf" material="emissive: #221100; emissiveIntensity: 0.05"></a-sphere>
+  <a-entity class="lamp-light" position="0 15.4 0" light="type: point; intensity: 0; distance: 40; decay: 1.6; color: #ffd56a"></a-entity>
+</a-entity>
+
+<a-entity gltf-model="#car" position="95 2.9 316" rotation="0 266 0" scale="0.068 0.068 0.068"></a-entity>
+
+  <a-entity light="type: point; intensity: 2; distance: 15; color: #FFD700" position="4 0.5 90"></a-entity>
+  <a-entity id="right-boundary" position="182 0 -80">
+   
+  <a-entity gltf-model="#palmTree" position="-96 0 -50" scale="30 30 30"></a-entity>
+  <a-entity gltf-model="#palmTree" position="76 0 -26" scale="27 27 27"></a-entity>
+  <a-entity id="sunLight" light="type: directional; intensity: 1.2; castShadow: true" position="50 50 20"></a-entity>
+  <a-entity id="ambLight" light="type: ambient; intensity: 0.8"></a-entity>
+
+  <
+
+   <a-entity id="camera-rig" position="20 18 270">
+    <a-camera wasd-controls="acceleration:400">
+    </a-camera>
+  </a-entity>
+
+</a-scene>
+</body>
+</html>
